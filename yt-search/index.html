@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Search">
+<meta name="theme-color" content="#111111">
+<title>Search</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f0f0f);--ink:light-dark(#0f0f0f,#f1f1f1);--dim:light-dark(#606060,#aaaaaa);--field:light-dark(#f2f2f2,#222222);--red:#ff0033}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+header{position:sticky;top:0;z-index:2;background:var(--bg);padding:calc(env(safe-area-inset-top) + 10px) 12px 10px}
+form{display:flex;gap:8px}
+input{flex:1;font-size:17px;padding:12px 16px;border:0;border-radius:999px;background:var(--field);color:var(--ink);outline:none}
+input:focus{box-shadow:0 0 0 2px var(--red)}
+button{font:inherit;font-weight:600;border:0;border-radius:999px;padding:0 18px;min-height:46px;background:var(--red);color:#fff}
+main{padding:0 12px calc(env(safe-area-inset-bottom) + 24px);max-width:720px;margin:0 auto}
+a.v{display:block;color:inherit;text-decoration:none;margin:0 0 22px}
+.t{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:var(--field)}
+.t img{width:100%;height:100%;object-fit:cover;display:block}
+.d{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.8);color:#fff;font-size:12px;font-weight:600;padding:2px 6px;border-radius:4px}
+h3{margin:10px 0 2px;font-size:16px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.m{color:var(--dim);font-size:14px}
+.msg{color:var(--dim);text-align:center;padding:40px 16px}
+.more{display:block;width:100%;background:var(--field);color:var(--ink)}
+.setup{padding:24px 4px}.setup p{color:var(--dim)}.setup a{color:var(--red)}
+.gear{background:none;color:var(--dim);padding:0 6px;font-size:20px}
+</style>
+</head>
+<body>
+<header>
+<form id="f" autocomplete="off">
+<input id="q" type="search" placeholder="Search YouTube" enterkeyhint="search">
+<button class="gear" type="button" id="g" aria-label="Settings">⚙︎</button>
+</form>
+</header>
+<main id="out"></main>
+<script>
+{
+const $=id=>document.getElementById(id),out=$('out');
+let key='',next='',query='',busy=false;
+try{key=localStorage.getItem('ytkey')||''}catch(e){}
+
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const unesc=s=>{const t=document.createElement('textarea');t.innerHTML=s;return t.value};
+const secs=iso=>{const m=iso.match(/P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/)||[];return((+m[1]||0)*86400)+((+m[2]||0)*3600)+((+m[3]||0)*60)+(+m[4]||0)};
+const dur=s=>{const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=String(s%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
+const ago=d=>{const s=(Date.now()-new Date(d))/1000,u=[[31536000,'year'],[2592000,'month'],[604800,'week'],[86400,'day'],[3600,'hour'],[60,'minute']];for(const[n,w]of u){const v=Math.floor(s/n);if(v>=1)return`${v} ${w}${v>1?'s':''} ago`}return'just now'};
+const views=n=>n>=1e9?(n/1e9).toFixed(1)+'B':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'K':n;
+
+function setup(){
+  out.innerHTML=`<div class="setup"><h2>One-time setup</h2>
+  <p>Paste your YouTube Data API key. It stays on this phone only.</p>
+  <form id="kf"><input id="k" placeholder="API key" value="${esc(key)}" autocapitalize="off" autocorrect="off" spellcheck="false"></form>
+  <p style="margin-top:14px"><button id="ks" type="button">Save key</button></p>
+  <p>Get one free at <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com">Google Cloud Console</a> → enable YouTube Data API v3 → Credentials → Create API key.</p></div>`;
+  const save=e=>{e&&e.preventDefault();key=$('k').value.trim();try{localStorage.setItem('ytkey',key)}catch(x){}out.innerHTML='';$('q').focus()};
+  $('ks').onclick=save;$('kf').onsubmit=save;
+}
+
+async function api(path,params){
+  const r=await fetch(`https://www.googleapis.com/youtube/v3/${path}?`+new URLSearchParams({...params,key}));
+  const j=await r.json();if(j.error)throw new Error(j.error.message);return j;
+}
+
+async function search(more){
+  if(busy||!query)return;busy=true;
+  const btn=$('more');if(btn)btn.textContent='Loading…';
+  if(!more)out.innerHTML='<div class="msg">Searching…</div>';
+  try{
+    const s=await api('search',{part:'snippet',type:'video',q:query,maxResults:25,...(more?{pageToken:next}:{})});
+    next=s.nextPageToken||'';
+    const ids=s.items.map(i=>i.id.videoId).filter(Boolean);
+    const v=ids.length?await api('videos',{part:'contentDetails,statistics,snippet,player',id:ids.join(','),maxHeight:360}):{items:[]};
+    const byId=Object.fromEntries(v.items.map(i=>[i.id,i]));
+    const html=ids.map(id=>byId[id]).filter(Boolean).filter(i=>{
+      const len=secs(i.contentDetails.duration||'');
+      const w=+i.player.embedWidth,h=+i.player.embedHeight;
+      const vertical=w&&h&&h>w;
+      const tagged=/#shorts?\b/i.test(i.snippet.title+' '+(i.snippet.description||''));
+      const live=i.snippet.liveBroadcastContent!=='none';
+      return !live&&len>0&&!(len<=180&&(vertical||tagged))&&len>60;
+    }).map(i=>{
+      const sn=i.snippet,th=sn.thumbnails.high||sn.thumbnails.medium||sn.thumbnails.default;
+      return `<a class="v" href="https://www.youtube.com/watch?v=${esc(i.id)}">
+        <div class="t"><img loading="lazy" src="${esc(th.url)}" alt=""><span class="d">${dur(secs(i.contentDetails.duration))}</span></div>
+        <h3>${esc(unesc(sn.title))}</h3>
+        <div class="m">${esc(sn.channelTitle)} · ${views(+i.statistics.viewCount||0)} views · ${ago(sn.publishedAt)}</div></a>`;
+    }).join('');
+    if(btn)btn.remove();
+    if(!more)out.innerHTML='';
+    out.insertAdjacentHTML('beforeend',html);
+    if(!out.querySelector('a.v'))out.innerHTML='<div class="msg">No regular videos found.</div>';
+    if(next)out.insertAdjacentHTML('beforeend','<button class="more" id="more" type="button">More results</button>');
+  }catch(e){
+    out.innerHTML=`<div class="msg">${esc(e.message)}</div>`;
+  }
+  busy=false;
+}
+
+$('f').onsubmit=e=>{e.preventDefault();query=$('q').value.trim();if(!key)return setup();$('q').blur();scrollTo(0,0);search(false)};
+$('g').onclick=setup;
+out.addEventListener('click',e=>{if(e.target.id==='more')search(true)});
+if(!key)setup();
+}
+</script>
+</body>
+</html>
