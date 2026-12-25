@@ -28,6 +28,20 @@ h3{margin:10px 0 2px;font-size:16px;font-weight:600;display:-webkit-box;-webkit-
 .msg{color:var(--dim);text-align:center;padding:40px 16px}
 .more{display:block;width:100%;background:var(--field);color:var(--ink)}
 .setup{padding:24px 4px}.setup p{color:var(--dim)}.setup a{color:var(--red)}
+#player{margin:10px -12px 0;background:#000}
+#player iframe{display:block;width:100%;aspect-ratio:16/9;border:0}
+.bar{display:flex;align-items:center;gap:8px;padding:4px 12px;background:var(--bg)}
+.bar a{flex:1;color:var(--dim);font-size:14px;padding:11px 0}
+.bar button{background:var(--field);color:var(--ink);min-height:40px}
+[hidden]{display:none!important}
+/* Phone turned sideways while a video is open: the video takes the whole screen */
+@media (orientation:landscape) and (max-height:540px){
+  body.playing{overflow:hidden}
+  body.playing #player{position:fixed;inset:0;margin:0;z-index:9}
+  body.playing #frame,body.playing #player iframe{width:100%;height:100%;aspect-ratio:auto}
+  body.playing .bar{display:none}
+}
+.opt{display:flex;gap:10px;align-items:center;margin-top:20px}.opt input{flex:none;width:22px;height:22px;accent-color:var(--red)}
 .gear{background:none;color:var(--dim);padding:0 6px;font-size:20px}
 </style>
 </head>
@@ -37,11 +51,17 @@ h3{margin:10px 0 2px;font-size:16px;font-weight:600;display:-webkit-box;-webkit-
 <input id="q" type="search" placeholder="Search YouTube" enterkeyhint="search">
 <button class="gear" type="button" id="g" aria-label="Settings">⚙︎</button>
 </form>
+<div id="player" hidden>
+<div id="frame"></div>
+<div class="bar"><a id="yt" href="https://www.youtube.com/">Open on YouTube</a><button type="button" id="x">Close</button></div>
+</div>
 </header>
 <main id="out"></main>
 <script>
 {
 const $=id=>document.getElementById(id),out=$('out');
+let inApp=true;
+try{inApp=localStorage.getItem('ytinapp')!=='0'}catch(e){}
 let key='',next='',query='',busy=false;
 try{key=localStorage.getItem('ytkey')||''}catch(e){}
 
@@ -57,8 +77,10 @@ function setup(){
   <p>Paste your YouTube Data API key. It stays on this phone only.</p>
   <form id="kf"><input id="k" placeholder="API key" value="${esc(key)}" autocapitalize="off" autocorrect="off" spellcheck="false"></form>
   <p style="margin-top:14px"><button id="ks" type="button">Save key</button></p>
-  <p>Get one free at <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com">Google Cloud Console</a> → enable YouTube Data API v3 → Credentials → Create API key.</p></div>`;
+  <label class="opt"><input type="checkbox" id="ia"${inApp?' checked':''}><span>Play videos in this app. Turn your phone sideways for full screen.</span></label>
+  <p>Get an API key free at <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com">Google Cloud Console</a> → enable YouTube Data API v3 → Credentials → Create API key.</p></div>`;
   const save=e=>{e&&e.preventDefault();key=$('k').value.trim();try{localStorage.setItem('ytkey',key)}catch(x){}out.innerHTML='';$('q').focus()};
+  $('ia').onchange=e=>{inApp=e.target.checked;try{localStorage.setItem('ytinapp',inApp?'1':'0')}catch(x){}};
   $('ks').onclick=save;$('kf').onsubmit=save;
 }
 
@@ -75,7 +97,7 @@ async function search(more){
     const s=await api('search',{part:'snippet',type:'video',q:query,maxResults:25,...(more?{pageToken:next}:{})});
     next=s.nextPageToken||'';
     const ids=s.items.map(i=>i.id.videoId).filter(Boolean);
-    const v=ids.length?await api('videos',{part:'contentDetails,statistics,snippet,player',id:ids.join(','),maxHeight:360}):{items:[]};
+    const v=ids.length?await api('videos',{part:'contentDetails,statistics,snippet,player,status',id:ids.join(','),maxHeight:360}):{items:[]};
     const byId=Object.fromEntries(v.items.map(i=>[i.id,i]));
     const html=ids.map(id=>byId[id]).filter(Boolean).filter(i=>{
       const len=secs(i.contentDetails.duration||'');
@@ -86,7 +108,7 @@ async function search(more){
       return !live&&len>0&&!(len<=180&&(vertical||tagged))&&len>60;
     }).map(i=>{
       const sn=i.snippet,th=sn.thumbnails.high||sn.thumbnails.medium||sn.thumbnails.default;
-      return `<a class="v" href="https://www.youtube.com/watch?v=${esc(i.id)}">
+      return `<a class="v" data-id="${i.status&&i.status.embeddable===false?'':esc(i.id)}" href="https://www.youtube.com/watch?v=${esc(i.id)}">
         <div class="t"><img loading="lazy" src="${esc(th.url)}" alt=""><span class="d">${dur(secs(i.contentDetails.duration))}</span></div>
         <h3>${esc(unesc(sn.title))}</h3>
         <div class="m">${esc(sn.channelTitle)} · ${views(+i.statistics.viewCount||0)} views · ${ago(sn.publishedAt)}</div></a>`;
@@ -104,7 +126,24 @@ async function search(more){
 
 $('f').onsubmit=e=>{e.preventDefault();query=$('q').value.trim();if(!key)return setup();$('q').blur();scrollTo(0,0);search(false)};
 $('g').onclick=setup;
-out.addEventListener('click',e=>{if(e.target.id==='more')search(true)});
+function play(id,title){
+  const f=document.createElement('iframe');
+  f.src=`https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1&playsinline=1&rel=0`;
+  f.title=title;f.allow='autoplay; encrypted-media; fullscreen; picture-in-picture';f.allowFullscreen=true;
+  f.referrerPolicy='strict-origin-when-cross-origin';
+  $('frame').replaceChildren(f);
+  $('yt').href='https://www.youtube.com/watch?v='+encodeURIComponent(id);
+  $('player').hidden=false;document.body.classList.add('playing');
+}
+function stop(){$('frame').replaceChildren();$('player').hidden=true;document.body.classList.remove('playing')}
+$('x').onclick=stop;
+$('yt').onclick=()=>setTimeout(stop,300);
+out.addEventListener('click',e=>{
+  if(e.target.id==='more')return search(true);
+  const a=e.target.closest('a.v');
+  // Videos whose owner blocks embedding have no data-id and open on YouTube instead
+  if(a&&inApp&&a.dataset.id){e.preventDefault();play(a.dataset.id,a.querySelector('h3').textContent)}
+});
 if(!key)setup();
 }
 </script>
